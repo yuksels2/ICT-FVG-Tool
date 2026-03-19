@@ -1,0 +1,183 @@
+// ═══════════════════════════════════════════════════════════════════════════
+// ICT Fair Value Gaps — Standalone
+// ═══════════════════════════════════════════════════════════════════════════
+//@version=6
+indicator('ICT Fair Value Gaps', overlay = true, max_boxes_count = 100)
+
+// ─── SETTINGS ────────────────────────────────────────────────────────────────
+grp = '━━  Fair Value Gaps  ━━'
+
+show_bull      = input.bool(true,  'Show Bullish FVGs',          group = grp)
+show_bear      = input.bool(true,  'Show Bearish FVGs',          group = grp)
+fvg_min_pct    = input.float(0.05, 'Min size (%)',                group = grp, minval = 0.01, step = 0.01, tooltip = 'Filters out tiny noise gaps')
+fvg_max_bull   = input.int(3,      'Max bullish FVGs on chart',  group = grp, minval = 1, maxval = 10)
+fvg_max_bear   = input.int(3,      'Max bearish FVGs on chart',  group = grp, minval = 1, maxval = 10)
+extend_bars    = input.int(50,     'Extend right (bars)',         group = grp, minval = 5, maxval = 200)
+
+grp_inv = '━━  Invalidation  ━━'
+inv_mode       = input.string('Midpoint', 'Invalidate on price touching',
+                  options = ['Top/Bottom (full fill)', 'Midpoint', 'Any touch'],
+                  group = grp_inv,
+                  tooltip = 'Top/Bottom = price must fully close through the gap\nMidpoint = fills at 50% level\nAny touch = invalidates on first wick entry')
+on_invalidate  = input.string('Delete', 'On invalidation',
+                  options = ['Delete', 'Fade'],
+                  group = grp_inv,
+                  tooltip = 'Delete removes the box entirely. Fade keeps a ghost for context.')
+
+grp_col = '━━  Colors  ━━'
+col_bull    = input.color(color.new(#00cc44, 70), 'Bullish FVG',        group = grp_col)
+col_bear    = input.color(color.new(#ff3300, 70), 'Bearish FVG',        group = grp_col)
+col_bull_ce = input.color(color.new(#00cc44, 40), 'Bullish midpoint',   group = grp_col)
+col_bear_ce = input.color(color.new(#ff3300, 40), 'Bearish midpoint',   group = grp_col)
+show_mid    = input.bool(true, 'Show midpoint line',                     group = grp_col)
+show_labels = input.bool(true, 'Show FVG labels',                        group = grp_col)
+
+// ─── UTILITY ─────────────────────────────────────────────────────────────────
+fade(col) => color.new(col, math.min(95, color.t(col) + 30))
+
+// ─── STATE ───────────────────────────────────────────────────────────────────
+var box[]   fvg_box    = array.new_box()
+var line[]  fvg_mid    = array.new_line()
+var label[] fvg_lbl    = array.new_label()
+var bool[]  fvg_bull   = array.new_bool()
+var bool[]  fvg_active = array.new_bool()
+var float[] fvg_top    = array.new_float()
+var float[] fvg_bot    = array.new_float()
+var float[] fvg_ce     = array.new_float()
+
+// ─── OVERLAP CHECK ───────────────────────────────────────────────────────────
+// Skip drawing if an active FVG already covers this price region
+overlaps(top, bot, is_bull) =>
+    result = false
+    if array.size(fvg_box) > 0  // ← guard added
+        for i = 0 to array.size(fvg_box) - 1
+            if array.get(fvg_active, i) and array.get(fvg_bull, i) == is_bull
+                et = array.get(fvg_top, i)
+                eb = array.get(fvg_bot, i)
+                if top <= et and bot >= eb
+                    result := true
+                if top >= eb and bot <= et
+                    result := true
+    result
+    
+// ─── DRAW FVG ────────────────────────────────────────────────────────────────
+draw_fvg(top, bot, is_bull, start_bar) =>
+    col    = is_bull ? col_bull : col_bear
+    col_ce = is_bull ? col_bull_ce : col_bear_ce
+    ce     = (top + bot) / 2
+    lbl_y  = is_bull ? bot : top
+    lbl_st = is_bull ? label.style_label_up : label.style_label_down
+
+    b  = box.new(start_bar, top, start_bar + extend_bars, bot,
+         bgcolor = col, border_color = color.new(col, 10), border_width = 1)
+    ln = show_mid ? line.new(start_bar, ce, start_bar + extend_bars, ce,
+         color = col_ce, width = 1, style = line.style_dotted) : na
+    lb = show_labels ? label.new(start_bar, lbl_y, 'FVG',
+         style = lbl_st, color = color.new(col, 85),
+         textcolor = col, size = size.tiny) : na
+
+    array.push(fvg_box,    b)
+    array.push(fvg_mid,    ln)
+    array.push(fvg_lbl,    lb)
+    array.push(fvg_bull,   is_bull)
+    array.push(fvg_active, true)
+    array.push(fvg_top,    top)
+    array.push(fvg_bot,    bot)
+    array.push(fvg_ce,     ce)
+
+// ─── DETECT FVGS ─────────────────────────────────────────────────────────────
+if bar_index >= 2
+    // Bullish FVG: high[2] < low[0]  →  gap above candle 2, below candle 0
+    if show_bull
+        b_top = low[0]
+        b_bot = high[2]
+        if b_top > b_bot
+            pct = (b_top - b_bot) / close * 100
+            if pct >= fvg_min_pct and not overlaps(b_top, b_bot, true)
+                draw_fvg(b_top, b_bot, true, bar_index - 2)
+
+    // Bearish FVG: low[2] > high[0]  →  gap below candle 2, above candle 0
+    if show_bear
+        s_top = low[2]
+        s_bot = high[0]
+        if s_top > s_bot
+            pct2 = (s_top - s_bot) / close * 100
+            if pct2 >= fvg_min_pct and not overlaps(s_top, s_bot, false)
+                draw_fvg(s_top, s_bot, false, bar_index - 2)
+
+// ─── MANAGE ACTIVE FVGS ──────────────────────────────────────────────────────
+if array.size(fvg_box) > 0
+    // Trim internal array (keep last 60 slots max)
+    if array.size(fvg_box) > 60
+        array.shift(fvg_box)
+        array.shift(fvg_mid)
+        array.shift(fvg_lbl)
+        array.shift(fvg_bull)
+        array.shift(fvg_active)
+        array.shift(fvg_top)
+        array.shift(fvg_bot)
+        array.shift(fvg_ce)
+
+    bull_count = 0
+    bear_count = 0
+
+    for i = array.size(fvg_box) - 1 to 0
+        is_bull = array.get(fvg_bull,   i)
+        is_act  = array.get(fvg_active, i)
+        b       = array.get(fvg_box,    i)
+        ln      = array.get(fvg_mid,    i)
+        lb      = array.get(fvg_lbl,    i)
+        ft      = array.get(fvg_top,    i)
+        fb      = array.get(fvg_bot,    i)
+        fce     = array.get(fvg_ce,     i)
+
+        if is_act
+            // ── Invalidation check ──────────────────────────────────────────
+            hit = false
+            if inv_mode == 'Any touch'
+                hit := is_bull ? low < ft : high > fb
+            else if inv_mode == 'Midpoint'
+                hit := is_bull ? low <= fce : high >= fce
+            else  // Top/Bottom full fill
+                hit := is_bull ? close < fb : close > ft
+
+            if hit
+                array.set(fvg_active, i, false)
+                if not na(ln)
+                    line.delete(ln)
+                if not na(lb)
+                    label.delete(lb)
+                if on_invalidate == 'Fade'
+                    box.set_bgcolor(b, fade(is_bull ? col_bull : col_bear))
+                    box.set_border_color(b, color.new(color.gray, 80))
+                else
+                    box.delete(b)
+            else
+                // Still active — extend right
+                box.set_right(b, bar_index + extend_bars)
+                if not na(ln)
+                    line.set_x2(ln, bar_index + extend_bars)
+
+        // ── Enforce max count (oldest removed first) ─────────────────────────
+        if array.get(fvg_active, i)
+            if is_bull
+                bull_count += 1
+                if bull_count > fvg_max_bull
+                    array.set(fvg_active, i, false)
+                    box.delete(array.get(fvg_box, i))
+                    if not na(array.get(fvg_mid, i))
+                        line.delete(array.get(fvg_mid, i))
+                    if not na(array.get(fvg_lbl, i))
+                        label.delete(array.get(fvg_lbl, i))
+            else
+                bear_count += 1
+                if bear_count > fvg_max_bear
+                    array.set(fvg_active, i, false)
+                    box.delete(array.get(fvg_box, i))
+                    if not na(array.get(fvg_mid, i))
+                        line.delete(array.get(fvg_mid, i))
+                    if not na(array.get(fvg_lbl, i))
+                        label.delete(array.get(fvg_lbl, i))
+
+// ─── ALERTS ──────────────────────────────────────────────────────────────────
+alertcondition(show_bull or show_bear, 'FVG Formed', 'New Fair Value Gap detected')
